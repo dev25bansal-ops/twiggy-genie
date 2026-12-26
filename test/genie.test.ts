@@ -23,7 +23,8 @@ const db = getDb();
 seedCatalog(db);
 const tools = createToolHandlers(db);
 
-type Ev = { type: string; [k: string]: unknown };
+import type { GenieEvent } from '../src/agent/genie.js';
+type Ev = GenieEvent;
 function mkUser(over: Partial<{ diet: string; allergens: string[]; city: string; budget: number | null }> = {}) {
   return createUser(db, { name: 'G', diet: over.diet ?? 'veg', allergens: over.allergens ?? [], city: over.city ?? 'Bengaluru', budget: over.budget ?? null });
 }
@@ -82,7 +83,7 @@ describe('Genie deterministic confirmation gate', () => {
     expect(r1.pending_confirmation?.confirmation_id).toMatch(/^cfm_/);
     expect(r1.orders_placed).toEqual([]);
     expect(llmCalls).toHaveLength(2);
-    expect(events.some((e) => e.type === 'tool_call' && e.name === 'preview_order')).toBe(true);
+    expect(events.some((e) => e.type === 'tool_call' && 'name' in e && e.name === 'preview_order')).toBe(true);
 
     const callsBefore = llmCalls.length;
     const r2 = await genie.runTurn(s, u, 'yes');
