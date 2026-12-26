@@ -237,7 +237,9 @@ twiggy/
 
 ## Deployment
 
-The repo includes a `Dockerfile` (Node 24, builds web + server, runs `node dist/server/index.js`, data in `/app/data`). It is a single stateless Node process plus a SQLite file, so it runs on any container host, Fly.io/Render/Railway, or a VM. A public URL can also be exposed from a dev machine with `cloudflared tunnel --url http://localhost:8787`.
+The repo includes a `Dockerfile` (Node 24, builds web + server, runs `node dist/server/index.js`, data in `/app/data`). It is a single stateless Node process plus a SQLite file, so it runs on any container host, Fly.io/Render/Railway, or a VM — set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `TWIGGY_JWT_SECRET` as environment variables (do not bake `.env` into the image).
+
+**Live demo via tunnel.** The production build (`npm run build && npm start`, port 8787) was exposed during the session with `cloudflared tunnel --url http://127.0.0.1:8787`; the trycloudflare URL is ephemeral and stops when the process exits. For a persistent URL, deploy the Docker image to any Node host and point the MCP clients at `https://<host>/mcp`.
 
 ## Eval results
 
