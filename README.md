@@ -36,7 +36,7 @@ The database is created and seeded on first start (`data/twiggy.db`); `npm run s
 | `TWIGGY_JWT_SECRET` | long random string (required in production) |
 | `PORT` | default `8787` |
 
-The MCP server and the REST API never call the LLM — only Genie does. In this working copy `.env` is set to **OpenRouter free tier** (`https://openrouter.ai/api/v1`, model `nvidia/nemotron-3.5-lightning:free`) with the local gateway as automatic fallback; the key is not committed (`.env` is git-ignored) — put your own in `OPENAI_API_KEY`. Free models are heavily rate-limited (50 req/day per key on OpenRouter without credits): the fallback chain (`OPENAI_FALLBACK_*`) keeps Genie working when the free quota is hit.
+The MCP server and the REST API never call the LLM — only Genie does. In this working copy `.env` is set to **OpenRouter free tier** (`https://openrouter.ai/api/v1`, model `nvidia/nemotron-3.5-lightning:free`) with the local gateway as automatic fallback; the key is not committed (`.env` is git-ignored) — put your own in `OPENAI_API_KEY`. Free models are heavily rate-limited (50 req/day per key on OpenRouter without credits): the fallback chain (`OPENAI_FALLBACK_*`) keeps Genie working when the free quota is hit. OpenRouter free tier requires the `:free` model suffix; any `:free` model that advertises tool calling works, and a non-free model id can be used with the same key once credits are added.
 
 ---
 
@@ -259,6 +259,8 @@ docker run -d --name twiggy-genie -p 8787:8787 --env-file .env \
 ```
 
 `--env-file .env` passes the LLM config at runtime (nothing secret is baked into the image); `TWIGGY_DB_PATH=/app/storage/twiggy.db` is the default inside the image so the named volume holds the database while `/app/data` keeps the dataset JSON.
+
+> Inside a container, `127.0.0.1` is the container itself. If the fallback provider runs on the Docker host (e.g. the local gateway on `:20128`), add `-e OPENAI_FALLBACK_BASE_URL=http://host.docker.internal:20128/v1` to `docker run`. With a real hosted provider you don't need the fallback at all.
 
 **Live demo via tunnel.** The Docker container is exposed with `cloudflared tunnel --url http://127.0.0.1:8787`; the trycloudflare URL is ephemeral and stops when the process exits. For a persistent URL, run the same image on any Node host (Fly.io/Render/Railway/VM) and point MCP clients at `https://<host>/mcp`.
 
