@@ -2,6 +2,9 @@
 
 > India AI Open 2026 · Round 2 · AI Engineer (Build)
 
+**Live deployment (Vercel):** https://twiggy-genie-lovat-delta.vercel.app
+MCP endpoint: `https://twiggy-genie-lovat-delta.vercel.app/mcp` · test token: `POST https://twiggy-genie-lovat-delta.vercel.app/api/eval/token`
+
 Three pieces in one self-contained Node service:
 
 1. **Twiggy Commerce API** — restaurants, menus, carts, orders and a status simulator, seeded from the 120-restaurant / 3,000-dish dataset.
@@ -221,6 +224,9 @@ twiggy/
       tools.ts           zod schemas + per-user tool handlers (single source of truth)
       registry.ts        JSON-schema tool defs for the LLM (same handlers)
     mcp/server.ts        Streamable HTTP /mcp, per-request server bound to the user
+  api/index.ts           Vercel serverless entry (same Fastify app; Blob-backed SQLite, lazy simulator)
+  vercel.json            Vercel rewrites, function config (maxDuration 300, includeFiles data/*.json)
+  deploy/hf/Dockerfile   Hugging Face Spaces variant of the image (not used for the live deploy)
     agent/
       llm.ts             OpenAI-compatible chat client (auto-detects SSE gateways)
       genie.ts           system prompt, confirmation gate, LLM loop, preference memory
@@ -245,6 +251,48 @@ twiggy/
 - Partial **Hinglish** tolerance: the prompt lets Genie reply in the user's language, and yes/no classification accepts `haan`, `theek hai`, `kar do`, `nahi`, etc.
 
 ## Deployment
+
+### Vercel (live: https://twiggy-genie-lovat-delta.vercel.app)
+
+The app runs on Vercel as **one Node serverless function** (`api/index.ts`) behind rewrites:
+
+```jsonc
+// vercel.json — rewrites
+"/api/:match*" -> "/api"     // REST API
+"/mcp/:match*" -> "/api"     // MCP server (Streamable HTTP, POST/GET/DELETE)
+"/g/:match*"   -> "/index.html"  // group-order share links (SPA route)
+```
+
+Serverless has no durable disk and no background timers, so the adapter does three things:
+
+- **SQLite lives in a private Vercel Blob** (`twiggy.db`, connected store `twiggy-data`, OIDC auth via
+  `BLOB_STORE_ID` + `VERCEL_OIDC_TOKEN`). Every request: download the blob to `/tmp/twiggy.db`, run
+  the request against it, and upload the updated file **before** the response ends.
+- **Order simulator is advanced on demand**: `tickSimulatorCatchUp()` runs at the start of every
+  request and once a second inside the order-tracking SSE loop; stage deadlines are scheduled from
+  the previous due time, so missed ticks catch up by elapsed real time (an ETA-38 order delivered
+  in ~40 s of requests).
+- **Genie chat sessions are persisted in the database** (`genie_sessions`), so multi-turn chat
+  ("make it two" → preview → "yes" → order placed) survives cold starts and instance switches.
+
+Env vars set on the project (Production): `OPENAI_BASE_URL`, `OPENAI_API_KEY` (OpenRouter free
+tier), `OPENAI_MODEL=nvidia/nemotron-3.5-lightning:free`, `OPENAI_FALLBACK_BASE_URL` /
+`_API_KEY` / `_MODEL` (a local OpenAI-compatible gateway exposed through a tunnel for when the
+OpenRouter free daily quota is exhausted), `TWIGGY_JWT_SECRET`, `TWIGGY_LOG=silent`,
+`TWIGGY_SIM_AUTOSTART=0`, `TWIGGY_DB_PATH=/tmp/twiggy.db`, plus the Blob store's
+`BLOB_STORE_ID` / `BLOB_WEBHOOK_PUBLIC_KEY`.
+
+Redeploy: `npx vercel deploy --prod --yes` from `twiggy/`. Function `maxDuration` is 300 s
+(`vercel.json`) because a multi-step Genie turn can take a while on a free LLM.
+
+Verified live on Vercel: SPA at `/`, `/api/health`, `POST /api/eval/token` → `twg_…` token,
+MCP `tools/list` + the full SDK smoke test (search → menu → add → guardrail reject → preview →
+place → reuse rejected → track → cancel), signup/login persistence, simulator progression
+PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED, Genie multi-turn chat (DB-persisted
+session) including preview → "yes" → order placed, SSE order-events stream, SSE chat stream, and
+the `/g/<id>` SPA deep link.
+
+### Docker (local)
 
 The repo includes a `Dockerfile` (Node 24, builds web + server, runs `node dist/server/index.js`, data in `/app/data`). It is a single stateless Node process plus a SQLite file, so it runs on any container host, Fly.io/Render/Railway, or a VM — set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `TWIGGY_JWT_SECRET` as environment variables (do not bake `.env` into the image).
 
