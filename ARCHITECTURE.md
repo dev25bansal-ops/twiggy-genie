@@ -60,6 +60,15 @@
 
 **Streaming UI.** `POST /api/genie/chat` with `stream: true` (or `Accept: text/event-stream`) returns SSE events: `session`, `tool_call`, `tool_result`, `token` (reply text chunked for typewriter effect), `cart`, `confirmation`, `order`, `done`. The React app reduces these into messages with an attached trace, preview card and live cart.
 
+## Serverless (Vercel) deployment
+
+`api/index.ts` exports a single Node handler used for every route via `vercel.json` rewrites. It drives the same Fastify app (`buildApp({startSim:false})`, `app.server.emit('request', req, res)`), so REST, MCP and the SPA all behave identically to the Docker deployment. Because serverless gives no disk and no timers:
+
+- **Persistence** — the SQLite file is stored as a private Vercel Blob `twiggy.db`. `hydrate()` downloads it to `/tmp/twiggy.db` (atomic rename) and opens it with `useDb`; `persist()` uploads it again. The handler wraps `res.end` so the upload completes *before* the response is flushed (the function is frozen once the response ends); `res.on('close')` also persists for disconnected streams. The DB is uploaded only for mutating requests (`POST/PUT/PATCH/DELETE`, which includes all MCP calls) or when a simulator tick changed something.
+- **Simulator** — no `setInterval` across requests: `tickSimulatorCatchUp(db)` at the start of each request and once per second inside the order-events SSE loop. `tickSimulator` computes the next due time from the *previous* due time, so several missed stages catch up in one call.
+- **Genie sessions** — stored in `genie_sessions` (id, user_id, JSON) as well as the in-memory map; `getSession` falls back to the DB, `runTurn`/`createSession` save. Multi-turn chat and the pending-confirmation gate therefore survive cold starts and load-balancing between instances.
+- **LLM** — the project uses the OpenRouter free model as primary and a `OPENAI_FALLBACK_*` provider (the local gateway exposed through a cloudflared tunnel) for when the free quota runs out. `maxDuration: 300` gives a multi-step Genie turn room to finish.
+
 ## Env / config
 
 | Var | Default | Notes |
