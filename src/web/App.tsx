@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, getToken, inr, setToken, streamChat, type Cart, type ChatMessage, type GenieEvent, type Order, type TraceItem, type User } from './api';
+import { GroupGuestPage, GroupPanel } from './Group';
+import { speak, startDictation, stopDictation, voiceSupported } from './voice';
 
 const ALLERGENS = ['peanut', 'dairy', 'gluten', 'soy', 'egg', 'shellfish', 'tree_nut'];
 const DIETS = ['veg', 'jain', 'eggetarian', 'nonveg'];
@@ -182,6 +184,8 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [activeOrders, setActiveOrders] = useState<Order[]>([]);
   const [showProfile, setShowProfile] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(() => localStorage.getItem('twiggy_speak') !== '0');
   const bottomRef = useRef<HTMLDivElement>(null);
   const esRefs = useRef<Record<string, EventSource>>({});
 
@@ -226,6 +230,7 @@ export default function App() {
     const t = text.trim();
     if (!t || sending) return;
     setInput(''); setSending(true);
+    if (listening) { stopDictation(); setListening(false); }
     setMessages((m) => [...m, { role: 'user', content: t }, { role: 'assistant', content: '', trace: [], pending: null }]);
     const patchLast = (fn: (m: Extract<ChatMessage, { role: 'assistant' }>) => Extract<ChatMessage, { role: 'assistant' }>) => {
       setMessages((cur) => { const copy = cur.slice(); for (let i = copy.length - 1; i >= 0; i--) if (copy[i].role === 'assistant') { copy[i] = fn(copy[i] as Extract<ChatMessage, { role: 'assistant' }>); break; } return copy; });
@@ -241,7 +246,7 @@ export default function App() {
           case 'confirmation': patchLast((m) => ({ ...m, pending: (ev.pending as never) ?? null })); break;
           case 'order': { const o = ev.order as Order; setActiveOrders((cur) => [...cur.filter((x) => x.id !== o.id), o]); break; }
           case 'error': patchLast((m) => ({ ...m, error: String(ev.message ?? 'Something went wrong') })); break;
-          case 'done': loadCart(); break;
+          case 'done': loadCart(); if (speakReplies) { const last = (ev as { reply?: string }).reply; if (last) speak(last); } break;
           default: break;
         }
       });
@@ -253,6 +258,9 @@ export default function App() {
 
   const resetChat = () => { setMessages([]); setSessionId(null); loadCart(); };
   const logout = () => { setToken(''); setUser(null); setMessages([]); setSessionId(null); setCart(EMPTY_CART); setActiveOrders([]); };
+
+  const groupMatch = /^\/g\/([A-Za-z0-9_]+)\/?$/.exec(location.pathname);
+  if (groupMatch) return <GroupGuestPage id={groupMatch[1]} />;
 
   if (loading) return <div className="auth-wrap"><div className="muted">Loading…</div></div>;
   if (!user) return <SignIn onDone={(u) => { setUser(u); loadCart(); }} />;
@@ -266,6 +274,7 @@ export default function App() {
           {user.profile.allergens.length > 0 && <span className="pill allergy">no {user.profile.allergens.join(', ').replace(/_/g, ' ')}</span>}
           <span className="pill city">{user.profile.city}</span>
           <button className="ghost small" onClick={() => setShowProfile(true)}>Profile</button>
+          <button className="ghost small" onClick={() => { setSpeakReplies((v) => { localStorage.setItem('twiggy_speak', v ? '0' : '1'); return !v; }); }} title="Read Genie's replies aloud">{speakReplies ? '🔊 Voice on' : '🔇 Voice off'}</button>
           <button className="ghost small" onClick={resetChat}>New chat</button>
           <button className="ghost small" onClick={logout}>Log out</button>
         </div>
@@ -303,6 +312,13 @@ export default function App() {
           </div>
           <div className="composer">
             <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(input); } }} placeholder="e.g. spicy veg dinner under ₹300 in 30 minutes, no peanuts" disabled={sending} />
+            {voiceSupported() && (
+              <button className={listening ? 'mic listening' : 'mic'} title="Speak your order" aria-label="Speak your order" onClick={() => {
+                if (listening) { stopDictation(); setListening(false); return; }
+                setListening(true);
+                startDictation((text, final) => { setInput(text); if (final) { setListening(false); if (text.trim()) void send(text); } }, () => setListening(false));
+              }}>{listening ? '●' : '🎤'}</button>
+            )}
             <button className="primary" onClick={() => send(input)} disabled={sending || !input.trim()}>{sending ? '…' : 'Send'}</button>
           </div>
         </section>
@@ -310,6 +326,7 @@ export default function App() {
         <aside className="side">
           {activeOrders.slice().reverse().map((o) => <OrderTracker key={o.id} order={o} onClose={() => setActiveOrders((cur) => cur.filter((x) => x.id !== o.id))} />)}
           <CartPanel cart={cart} />
+          <GroupPanel onMerged={(msg) => { setMessages((m) => [...m, { role: 'assistant', content: msg, trace: [], pending: null }]); void loadCart(); }} />
         </aside>
       </main>
 

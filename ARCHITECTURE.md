@@ -52,6 +52,12 @@
 
 **Preference memory.** Each turn's system prompt embeds the user's profile plus their last three orders ("Recent orders"). Combined with `list_orders`, Genie can answer "your usual from Meghna's?" style asks.
 
+**LLM provider fallback.** `llm.ts` holds an ordered list of OpenAI-compatible providers: the primary (`OPENAI_*`) and up to three fallbacks (`OPENAI_FALLBACK_*`, `_2`, `_3`). `chatCompletion` tries them in order; a 429/5xx/network failure marks that provider cooling-down for 60 s and moves to the next. This keeps Genie working on OpenRouter's free-tier daily quota (50 req/day per key) — the primary serves until 429, then the local gateway `bunny` combo takes over. The provider/model that answered is returned in `ChatResult.model`; usage/cost is aggregated in the turn result.
+
+**Group orders.** `core/group.ts` + `api/group-routes.ts` + `web/Group.tsx`. A group cart is a `share_carts` row (`id grp_…`, optional `restaurant_id`, `status open|closed|ordered`) with `share_cart_items(share_id, dish_id, qty, added_by)`. Public endpoints (`/api/public/groups/:id`, `POST …/items`) need no login so a friend can open `/g/<id>`, enter a name and add dishes; an authenticated contributor's own diet/allergen guardrails still apply, anonymous guests are unrestricted (they have no profile). Only the owner (`owner_user_id`) can close/reopen/merge/place. `mergeGroupIntoOwnerCart` sums quantities per dish, validates every line against the owner's profile (unsafe lines are reported in `skipped`, not added), replaces the owner's cart, and returns a normal `preview_order` confirmation id that `POST /api/group-carts/:id/place` consumes through the same `place_order` code path. The group page polls every 2–3 s (no websocket needed).
+
+**Voice ordering.** `web/voice.ts` wraps the Web Speech API: `startDictation` (SpeechRecognition, `en-IN`/`hi-IN`, interim results fill the input, final result auto-sends) and `speak` (SpeechSynthesis, strips markdown/₹/× before reading). Both look up the browser globals through `globalThis` and no-op when missing, so the module is safe under Node (unit-tested). The mic button renders only where `SpeechRecognition`/`webkitSpeechRecognition` exists (Chrome/Edge); the `🔊 Voice on/off` toggle uses SpeechSynthesis.
+
 **Streaming UI.** `POST /api/genie/chat` with `stream: true` (or `Accept: text/event-stream`) returns SSE events: `session`, `tool_call`, `tool_result`, `token` (reply text chunked for typewriter effect), `cart`, `confirmation`, `order`, `done`. The React app reduces these into messages with an attached trace, preview card and live cart.
 
 ## Env / config
@@ -63,6 +69,7 @@
 | `TWIGGY_JWT_SECRET` | dev default | required in production |
 | `TWIGGY_CONFIRM_TTL_MS` | 600000 (10 min) | confirmation id lifetime |
 | `TWIGGY_CONFIRM_ABOVE` | 2000 | extra-confirmation threshold (₹) |
-| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | — | Genie's LLM; any OpenAI-compatible tool-calling model |
+| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | — | Genie's LLM; any OpenAI-compatible tool-calling model (working config: OpenRouter free tier `nvidia/nemotron-3.5-lightning:free`) |
+| `OPENAI_FALLBACK_BASE_URL` / `_API_KEY` / `_MODEL` (+ `_2`, `_3`) | — | backup providers tried in order on 429/5xx/network errors; a provider that fails transiently is cooled down for 60 s |
 | `GENIE_MAX_STEPS` | 14 | max LLM tool-loop steps per turn |
 | `TWIGGY_SIM_INTERVAL_MS` | 1000 | simulator ticker period |

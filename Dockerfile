@@ -12,6 +12,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/data ./data
-ENV PORT=8787 TWIGGY_DB_PATH=/app/data/twiggy.db
+ENV PORT=8787 TWIGGY_DB_PATH=/app/storage/twiggy.db
+VOLUME ["/app/storage"]
 EXPOSE 8787
 CMD ["node", "dist/server/index.js"]

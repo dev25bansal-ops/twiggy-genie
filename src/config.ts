@@ -42,6 +42,12 @@ export const config = {
     baseUrl: process.env.OPENAI_BASE_URL ?? '',
     apiKey: process.env.OPENAI_API_KEY ?? '',
     model: process.env.OPENAI_MODEL ?? '',
+    /** Extra OpenAI-compatible providers tried when the primary is rate-limited/down: OPENAI_FALLBACK_BASE_URL/_API_KEY/_MODEL, then _2, _3… */
+    fallbacks: [1, 2, 3].map((i) => ({
+      baseUrl: process.env[i === 1 ? 'OPENAI_FALLBACK_BASE_URL' : `OPENAI_FALLBACK_BASE_URL_${i}`] ?? '',
+      apiKey: process.env[i === 1 ? 'OPENAI_FALLBACK_API_KEY' : `OPENAI_FALLBACK_API_KEY_${i}`] ?? '',
+      model: process.env[i === 1 ? 'OPENAI_FALLBACK_MODEL' : `OPENAI_FALLBACK_MODEL_${i}`] ?? '',
+    })).filter((f) => f.baseUrl && f.model),
     maxSteps: num('GENIE_MAX_STEPS', 14),
   },
   // Confirmation ids

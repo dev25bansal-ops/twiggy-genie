@@ -34,9 +34,23 @@ export class LlmNotConfiguredError extends Error {
   constructor() { super('LLM is not configured. Set OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL.'); }
 }
 
-export function llmConfigured(): boolean {
-  return !!(config.llm.baseUrl && config.llm.model);
+interface Provider { baseUrl: string; apiKey: string; model: string }
+
+/** Primary provider plus optional fallbacks (used when the primary is rate-limited or down). */
+export function llmProviders(): Provider[] {
+  const out: Provider[] = [];
+  if (config.llm.baseUrl && config.llm.model) out.push({ baseUrl: config.llm.baseUrl, apiKey: config.llm.apiKey, model: config.llm.model });
+  for (const f of config.llm.fallbacks) if (f.baseUrl && f.model) out.push(f);
+  return out;
 }
+
+export function llmConfigured(): boolean {
+  return llmProviders().length > 0;
+}
+
+/** Epoch ms until which a provider is skipped after a rate-limit / outage. */
+const cooldownUntil = new Map<string, number>();
+const COOLDOWN_MS = 60_000;
 
 export async function chatCompletion(opts: {
   messages: ChatMessage[];
@@ -47,10 +61,38 @@ export async function chatCompletion(opts: {
   model?: string;
   signal?: AbortSignal;
 }): Promise<ChatResult> {
-  if (!llmConfigured()) throw new LlmNotConfiguredError();
-  const url = `${config.llm.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const providers = llmProviders();
+  if (!providers.length) throw new LlmNotConfiguredError();
+  const now = Date.now();
+  // Prefer providers that are not cooling down; if all are, still try them in order.
+  const ordered = [...providers.filter((p) => (cooldownUntil.get(p.baseUrl + p.model) ?? 0) <= now), ...providers.filter((p) => (cooldownUntil.get(p.baseUrl + p.model) ?? 0) > now)];
+  let lastErr: unknown;
+  for (const p of ordered) {
+    try {
+      return await callProvider(p, opts);
+    } catch (e) {
+      lastErr = e;
+      const status = (e as { status?: number }).status;
+      const transient = status === undefined || status === 429 || status >= 500;
+      if (transient) cooldownUntil.set(p.baseUrl + p.model, Date.now() + COOLDOWN_MS);
+      if (typeof process !== 'undefined' && process.env.TWIGGY_LLM_DEBUG) console.error(`[llm] ${p.model} failed (${status ?? 'network'}), trying next: ${(e as Error).message.slice(0, 120)}`);
+    }
+  }
+  throw lastErr;
+}
+
+async function callProvider(p: Provider, opts: {
+  messages: ChatMessage[];
+  tools?: ChatTool[];
+  toolChoice?: 'auto' | 'none' | 'required';
+  temperature?: number;
+  maxTokens?: number;
+  model?: string;
+  signal?: AbortSignal;
+}): Promise<ChatResult> {
+  const url = `${p.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const body: Record<string, unknown> = {
-    model: opts.model ?? config.llm.model,
+    model: opts.model ?? p.model,
     messages: opts.messages,
     temperature: opts.temperature ?? 0.2,
     max_tokens: opts.maxTokens ?? 1200,
@@ -62,13 +104,15 @@ export async function chatCompletion(opts: {
   }
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json', ...(config.llm.apiKey ? { authorization: `Bearer ${config.llm.apiKey}` } : {}) },
+    headers: { 'content-type': 'application/json', accept: 'application/json', ...(p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}) },
     body: JSON.stringify(body),
     signal: opts.signal,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`);
+    const err = new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   const ct = res.headers.get('content-type') ?? '';
   const raw = await res.text();

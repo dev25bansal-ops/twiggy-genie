@@ -6,6 +6,7 @@ import { config, assertConfig } from './config.js';
 import { getDb } from './db/db.js';
 import { seedCatalog } from './db/seed.js';
 import { registerApiRoutes } from './api/routes.js';
+import { registerGroupRoutes } from './api/group-routes.js';
 import { registerMcpRoutes } from './mcp/server.js';
 import { startSimulator } from './core/orders.js';
 import { registerGenieRoutes } from './agent/routes.js';
@@ -31,6 +32,7 @@ export async function buildApp(opts: { dbPath?: string; startSim?: boolean } = {
   });
 
   registerApiRoutes(app, db);
+  registerGroupRoutes(app, db);
   registerGenieRoutes(app, db);
   registerMcpRoutes(app, db);
 

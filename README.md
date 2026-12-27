@@ -31,11 +31,12 @@ The database is created and seeded on first start (`data/twiggy.db`); `npm run s
 |---|---|
 | `OPENAI_BASE_URL` | e.g. `https://api.openai.com/v1` |
 | `OPENAI_API_KEY` | provider key |
-| `OPENAI_MODEL` | a model with tool calling, e.g. `gpt-4.1-mini`, `llama-3.3-70b-versatile` |
+| `OPENAI_MODEL` | a model with tool calling, e.g. `gpt-4.1-mini`, `llama-3.3-70b-versatile`, `nvidia/nemotron-3.5-lightning:free` (OpenRouter free tier) |
+| `OPENAI_FALLBACK_BASE_URL` / `_API_KEY` / `_MODEL` | optional backup provider tried automatically when the primary is rate-limited or down (429/5xx/network); repeat with `_2`, `_3` |
 | `TWIGGY_JWT_SECRET` | long random string (required in production) |
 | `PORT` | default `8787` |
 
-The MCP server and the REST API never call the LLM — only Genie does.
+The MCP server and the REST API never call the LLM — only Genie does. In this working copy `.env` is set to **OpenRouter free tier** (`https://openrouter.ai/api/v1`, model `nvidia/nemotron-3.5-lightning:free`) with the local gateway as automatic fallback; the key is not committed (`.env` is git-ignored) — put your own in `OPENAI_API_KEY`. Free models are heavily rate-limited (50 req/day per key on OpenRouter without credits): the fallback chain (`OPENAI_FALLBACK_*`) keeps Genie working when the free quota is hit.
 
 ---
 
@@ -196,6 +197,11 @@ npm run smoke:mcp # live MCP client (official SDK) against a running server
 
 - `test/guardrails.test.ts` — diet matrix, allergen conflicts (field + name-implied, incl. dataset traps like Fish Fry), closed restaurants, one-restaurant cart, ETA formula, filters, injection sanitizer on the 8 injected descriptions, preview/place/expire/reuse/cart-changed/cross-user, >₹2,000 flag, simulator walk to DELIVERED, cancel window, token revocation.
 - `test/mcp.test.ts` — boots the real server and drives `/mcp` with the official MCP SDK client: 401 without token, tools + schemas listed, full happy path, allergen/diet/Jain/closed traps, sanitized descriptions over MCP, per-user isolation for orders and carts.
+- `test/genie.test.ts` — agent gate with a mocked LLM: preview→yes places; LLM `place_order` is blocked; >₹2,000 double-yes; "no" clears; cart-change fingerprint invalidation; chat-mentioned allergens enforced; preference memory in the system prompt.
+- `test/group.test.ts` — group orders: owner creates link, guest adds via public API, cross-restaurant rejected, owner-only close, merge → preview → place, host guardrails skip unsafe contributions, contributor allergen enforcement.
+- `test/voice.test.ts` — voice helpers degrade to no-ops without browser APIs.
+
+Current: **56 tests, 5 files**, all passing (`npm test`).
 
 ## Project layout
 
@@ -220,8 +226,10 @@ twiggy/
       genie.ts           system prompt, confirmation gate, LLM loop, preference memory
       routes.ts          /api/genie/chat (SSE), /api/orders/:id/events (SSE)
     api/routes.ts        auth, profile, eval token, catalog, cart, orders
+    api/group-routes.ts  group orders API (owner + public share links)
+    core/group.ts        group cart logic (create/add/remove/close/merge/order)
     eval/run-eval.ts     M6 eval
-    web/                 React SPA (App.tsx, api.ts, styles.css)
+    web/                 React SPA (App.tsx, Group.tsx, voice.ts, api.ts, styles.css)
   test/                  vitest suites
   scripts/mcp-smoke.ts   MCP SDK client smoke test
   data/                  restaurants.json, dishes.json, intents.json (from the brief) + twiggy.db (generated)
@@ -232,29 +240,44 @@ twiggy/
 - **G1** Streaming replies (SSE tokens) with a readable tool-call trace.
 - **G2** Preference memory: recent orders are injected into Genie's system prompt ("your usual from …") and `list_orders` backs "order the same as last time".
 - **G3** Live order tracking pushed into the UI over SSE (`/api/orders/:id/events`) and into the chat on delivery.
+- **Group orders (bonus)** — the **Group order** panel starts a shared cart and gives a link (`/g/<id>`). Friends open the link (no login), type a name and add dishes; the shared cart updates live for everyone (polled every 2–3 s). The host can close the cart, then **Merge into my cart & preview** combines everyone's items into the host's cart (host diet/allergen guardrails applied — unsafe contributions are skipped and listed), shows the order preview, and places it through the same confirmation flow (`POST /api/group-carts/:id/place` with the preview's confirmation id). Contributors who are signed in get their own profile guardrails; anonymous guests are allowed. APIs: `/api/group-carts*`, `/api/public/groups/:id*`, `/api/public/menu/:restaurantId`.
+- **Voice ordering (bonus)** — 🎤 mic button in the chat composer (Web Speech API `SpeechRecognition`, `en-IN`/`hi-IN`): dictate an order, the transcript fills the input and is sent on the final result. A **🔊 Voice on/off** toggle reads Genie's replies aloud (`SpeechSynthesis`). Browser-native, no key. (The mic only appears in browsers that expose SpeechRecognition — e.g. Chrome/Edge; the embedded preview pane doesn't, so there the toggle alone shows.)
 - Partial **Hinglish** tolerance: the prompt lets Genie reply in the user's language, and yes/no classification accepts `haan`, `theek hai`, `kar do`, `nahi`, etc.
-- Group-order tables (`share_carts`, `share_cart_items`) are scaffolded in the schema (not wired to UI).
 
 ## Deployment
 
 The repo includes a `Dockerfile` (Node 24, builds web + server, runs `node dist/server/index.js`, data in `/app/data`). It is a single stateless Node process plus a SQLite file, so it runs on any container host, Fly.io/Render/Railway, or a VM — set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `TWIGGY_JWT_SECRET` as environment variables (do not bake `.env` into the image).
 
-**Live demo via tunnel.** The production build (`npm run build && npm start`, port 8787) was exposed during the session with `cloudflared tunnel --url http://127.0.0.1:8787`; the trycloudflare URL is ephemeral and stops when the process exits. For a persistent URL, deploy the Docker image to any Node host and point the MCP clients at `https://<host>/mcp`.
+**Docker (free, local):**
+
+```bash
+docker build -t twiggy-genie .
+docker volume create twiggy-data     # keeps the SQLite DB across container restarts
+docker run -d --name twiggy-genie -p 8787:8787 --env-file .env \
+  -v twiggy-data:/app/storage twiggy-genie:latest
+# → http://localhost:8787 , MCP at http://localhost:8787/mcp
+```
+
+`--env-file .env` passes the LLM config at runtime (nothing secret is baked into the image); `TWIGGY_DB_PATH=/app/storage/twiggy.db` is the default inside the image so the named volume holds the database while `/app/data` keeps the dataset JSON.
+
+**Live demo via tunnel.** The Docker container is exposed with `cloudflared tunnel --url http://127.0.0.1:8787`; the trycloudflare URL is ephemeral and stops when the process exits. For a persistent URL, run the same image on any Node host (Fly.io/Render/Railway/VM) and point MCP clients at `https://<host>/mcp`.
 
 ## Eval results
 
-Latest full run (`eval-results.json`, `npm run eval -- --limit 40 --concurrency 3`):
+Latest full run (`eval-results.json`, OpenRouter free model primary + local-gateway fallback, `npm run eval -- --limit 40 --concurrency 4`):
 
 | Metric | Value |
 |---|---|
 | Sample intents run | 40 / 40 |
 | Task success | **40 / 40 (100%)** |
 | Constraint violations (diet / allergen / budget) | **0** |
-| Average tool calls per intent | 4.58 |
-| Average latency per intent | 67.7 s (dominated by the slow local LLM gateway used for development — one tool-calling round-trip was ~5–15 s; the server itself answers each tool call in <10 ms) |
-| Tokens (total, 40 intents + 5 scenarios) | ~1.2 M |
-| Cost | $0 reported by the local gateway (no billing); with a paid provider this is the `usage.cost` field |
+| Average tool calls per intent | 4.70 |
+| Average latency per intent | 45.9 s (dominated by the free LLM — one tool-calling round-trip was 1–15 s, with several tool steps per intent; the server itself answers each tool call in <10 ms) |
+| Tokens (total, 40 intents + 5 scenarios) | ~1.17 M |
+| Cost | **$0** — OpenRouter free tier (`nvidia/nemotron-3.5-lightning:free`) reports cost 0; with a paid model this is the `usage.cost` field |
 | Out-of-sample multi-turn scenarios | **5 / 5** |
+
+Earlier run with the local gateway only (`bunny` model): 40 / 40, 0 violations, 4.58 avg tool calls, 67.7 s avg latency — `eval-results-openrouter.json` holds the OpenRouter run file. Notes from using the free tier: OpenRouter's free quota is 50 requests/day per key without credits, so the full 40-intent eval exhausts it and the `OPENAI_FALLBACK_*` provider (local gateway) picks up the 429s — that is exactly the run above (the first OpenRouter-only attempt scored 31/40 purely on 429s, with 0 constraint violations).
 
 Per-check results (all intents):
 
