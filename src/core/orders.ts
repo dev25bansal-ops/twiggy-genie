@@ -239,7 +239,8 @@ export function tickSimulator(db: Db, now: Date = new Date()): number {
     const idx = ORDER_FLOW.indexOf(row.status);
     if (idx < 0 || idx >= ORDER_FLOW.length - 1) continue;
     const next = ORDER_FLOW[idx + 1];
-    const nextAt = new Date(now.getTime() + stageDurationMs(row.eta_minutes)).toISOString();
+    // schedule from the previous due time (not the tick time) so missed ticks catch up correctly
+    const nextAt = new Date(Date.parse(row.next_transition_at) + stageDurationMs(row.eta_minutes)).toISOString();
     const note = next === 'ACCEPTED' ? 'Restaurant accepted your order' : next === 'PREPARING' ? 'Kitchen is preparing your food' : next === 'OUT_FOR_DELIVERY' ? 'Rider picked up your order' : 'Order delivered. Enjoy!';
     db.exec('BEGIN');
     try {
@@ -256,6 +257,19 @@ export function tickSimulator(db: Db, now: Date = new Date()): number {
 }
 
 let simTimer: NodeJS.Timeout | null = null;
+/**
+ * Advance every order as far as elapsed real time allows. Used where no background ticker runs
+ * (serverless): every request calls this first so orders progress as if the ticker existed.
+ */
+export function tickSimulatorCatchUp(db: Db, now: Date = new Date()): number {
+  let total = 0;
+  for (let guard = 0; guard < 100; guard++) {
+    const n = tickSimulator(db, now);
+    total += n;
+    if (n === 0) break;
+  }
+  return total;
+}
 export function startSimulator(db: Db, intervalMs: number = config.simulator.intervalMs): void {
   if (simTimer) return;
   simTimer = setInterval(() => {

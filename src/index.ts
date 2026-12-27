@@ -51,7 +51,10 @@ export async function buildApp(opts: { dbPath?: string; startSim?: boolean } = {
   return { app, db };
 }
 
-const isMain = process.argv[1] && (process.argv[1].endsWith('index.ts') || process.argv[1].endsWith('index.js'));
+// Only start a listener when run directly (tsx src/index.ts / node dist/server/index.js) — not
+// when the module is bundled into a serverless function (e.g. /var/task/api/index.js on Vercel).
+const entryArg = process.argv[1] ?? '';
+const isMain = /(^|[\\/])(src[\\/]index\.ts|dist[\\/]server[\\/]index\.js)$/.test(entryArg);
 if (isMain) {
   buildApp().then(({ app }) => app.listen({ port: config.port, host: config.host })).then((addr) => {
     console.log(`Twiggy listening on ${addr}  (MCP endpoint: ${addr}/mcp)`);

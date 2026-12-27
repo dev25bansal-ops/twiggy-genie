@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { getDb } from '../db/db.js';
 import { authenticate } from '../core/auth.js';
-import { getOrder, trackOrder } from '../core/orders.js';
+import { getOrder, tickSimulatorCatchUp, trackOrder } from '../core/orders.js';
 import { DomainError, type User } from '../core/types.js';
 import { createGenie, type GenieEvent } from './genie.js';
 
@@ -86,6 +86,8 @@ export function registerGenieRoutes(app: FastifyInstance, db: Db): void {
     let lastKey = `${initial.status}:${initial.events.length}`;
     if (initial.status === 'DELIVERED' || initial.status === 'CANCELLED') { send({ type: 'end' }); try { raw.end(); } catch { /* ignore */ } return reply; }
     const timer = setInterval(() => {
+      // no global ticker under serverless: advance due transitions while streaming
+      try { tickSimulatorCatchUp(db); } catch { /* ignore */ }
       const o = getOrder(db, id);
       if (!o) return;
       const key = `${o.status}:${o.events.length}`;

@@ -10,3 +10,7 @@ coverage/
 *.log
 .env*.bak
 .env.local*
+
+.vercel
+.env*
+!.env.example

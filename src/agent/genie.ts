@@ -235,6 +235,22 @@ export function createGenie(db: Db) {
   const chatTools: ChatTool[] = agentTools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   const sessions = new Map<string, GenieSession>();
 
+  // Sessions survive process restarts (and serverless invocations) by living in the DB too.
+  function saveSession(s: GenieSession): void {
+    try {
+      db.prepare('INSERT INTO genie_sessions (id, user_id, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at')
+        .run(s.id, s.userId, JSON.stringify(s), new Date().toISOString());
+    } catch { /* session persistence is best-effort */ }
+  }
+  function loadSession(id: string, userId: string): GenieSession | undefined {
+    try {
+      const row = db.prepare('SELECT data, user_id FROM genie_sessions WHERE id = ?').get(id) as { data: string; user_id: string } | undefined;
+      if (!row || row.user_id !== userId) return undefined;
+      const s = JSON.parse(row.data) as GenieSession;
+      return s && s.userId === userId ? s : undefined;
+    } catch { return undefined; }
+  }
+
   function createSession(userId: string): GenieSession {
     if (sessions.size > 2000) {
       const old = [...sessions.values()].sort((a, b) => a.createdAt - b.createdAt).slice(0, 500);
@@ -242,11 +258,14 @@ export function createGenie(db: Db) {
     }
     const s: GenieSession = { id: `gs_${randomUUID().replace(/-/g, '').slice(0, 12)}`, userId, messages: [], extraAllergens: [], createdAt: Date.now(), totalUsage: zeroUsage() };
     sessions.set(s.id, s);
+    saveSession(s);
     return s;
   }
   function getSession(id: string, userId: string): GenieSession | undefined {
-    const s = sessions.get(id);
-    return s && s.userId === userId ? s : undefined;
+    const s = sessions.get(id) ?? loadSession(id, userId);
+    if (!s || s.userId !== userId) return undefined;
+    sessions.set(id, s);
+    return s;
   }
 
   async function runTurn(session: GenieSession, user: User, text: string, emit: EmitFn = () => {}): Promise<TurnResult> {
@@ -373,6 +392,7 @@ export function createGenie(db: Db) {
       awaiting_extra_confirmation: awaitingExtra, usage, usage_total: { ...session.totalUsage },
     };
     emit({ type: 'done', session_id: session.id, ...result });
+    saveSession(session);
     return result;
   }
 

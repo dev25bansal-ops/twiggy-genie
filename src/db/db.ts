@@ -149,6 +149,13 @@ CREATE TABLE IF NOT EXISTS eval_runs (
   finished_at TEXT,
   summary TEXT
 );
+
+CREATE TABLE IF NOT EXISTS genie_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 export function getDb(): DatabaseSync {
